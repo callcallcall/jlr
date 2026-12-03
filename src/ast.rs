@@ -96,6 +96,8 @@ pub enum Stmt {
         name: String,
         args: Vec<Expr>,
         arg_is_output: Vec<bool>,
+        dll: String,
+        cdecl: bool,
         line: usize,
     },
     Print { args: Vec<JLToken>, line: usize },
@@ -262,4 +264,6 @@ pub struct TemplateCall {
     pub name: String,
     pub args: Vec<Expr>,
     pub arg_is_output: Vec<bool>,
+    pub dll: String,
+    pub cdecl: bool,
 }

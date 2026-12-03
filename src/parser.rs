@@ -197,6 +197,8 @@ impl Compiler {
                         name: tc.name,
                         args: tc.args,
                         arg_is_output: tc.arg_is_output,
+                        dll: tc.dll,
+                        cdecl: tc.cdecl,
                         line: start_line,
                     };
                     stmt.set_line(start_line);
@@ -1027,10 +1029,33 @@ impl Compiler {
 
         self.expect("RPAREN")?;
 
+        match self.peek(0) {
+            Some(t) if t.ttype == "IDENTIFIER" && t.value == "dll" => {}
+            _ => compile_err!(
+                "calltemplate requires a dll clause (e.g. dll \"kernel32.dll\")"
+            ),
+        }
+        self.consume();
+
+        let dll_str = match self.expect("STRING") {
+            Ok(t) => t.value,
+            Err(_) => compile_err!("dll clause expects a string literal"),
+        };
+
+        let mut cdecl = false;
+        if let Some(t) = self.peek(0) {
+            if t.ttype == "IDENTIFIER" && t.value == "cdecl" {
+                self.consume();
+                cdecl = true;
+            }
+        }
+
         Ok(crate::ast::TemplateCall {
             name: func_name,
             args,
             arg_is_output,
+            dll: dll_str,
+            cdecl,
         })
     }
 

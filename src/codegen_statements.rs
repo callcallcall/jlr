@@ -43,9 +43,20 @@ impl Compiler {
                 self.compile_template_assign(&var, &template_call)
             }
             Stmt::FunctionCall { name, args, .. } => self.compile_function_call(&name, &args),
-            Stmt::TemplateCall { name, args, arg_is_output, .. } => {
-                self.compile_template_call(&name, &args, &arg_is_output)
-            }
+            Stmt::TemplateCall {
+                name,
+                args,
+                arg_is_output,
+                dll,
+                cdecl,
+                ..
+            } => self.compile_template_call(&crate::ast::TemplateCall {
+                name,
+                args,
+                arg_is_output,
+                dll,
+                cdecl,
+            }),
             Stmt::Exec { command, .. } => self.compile_exec(&command),
             Stmt::Loop { count, body, .. } => self.compile_loop(&count, &body),
             Stmt::Sleep { ms, .. } => self.compile_wait(&ms),
@@ -605,11 +616,7 @@ impl Compiler {
             self.bss_section.push(format!("var_{} resd 1", varname));
         }
 
-        self.compile_template_call(
-            &template_call.name,
-            &template_call.args,
-            &template_call.arg_is_output,
-        )?;
+        self.compile_template_call(template_call)?;
 
         let var_symbol = self.variables.get(varname).unwrap().clone();
         self.assembly
@@ -670,12 +677,18 @@ impl Compiler {
 
     pub fn compile_template_call(
         &mut self,
-        func_name: &str,
-        args: &[Expr],
-        arg_is_output: &[bool],
+        template_call: &crate::ast::TemplateCall,
     ) -> Result<(), CompileError> {
+        let func_name = template_call.name.as_str();
+        let args = template_call.args.as_slice();
+        let arg_is_output = template_call.arg_is_output.as_slice();
+
         if self.templates.iter().all(|(n, _)| n != func_name) {
             compile_err!("Template '{}' not defined", func_name);
+        }
+
+        if template_call.dll.is_empty() {
+            compile_err!("Template call '{}' requires a dll", func_name);
         }
 
         let template_id = self.label_counter;
@@ -725,14 +738,7 @@ impl Compiler {
         }
         let _ = output_params;
 
-        let common_dlls: std::collections::HashMap<&str, &str> = crate::codegen_statements::common_dlls();
-        let cdecl_functions: std::collections::HashSet<&str> = crate::codegen_statements::cdecl_functions();
-
-        let dll_name = common_dlls
-            .get(func_name)
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| "kernel32.dll".to_string());
-
+        let dll_name = template_call.dll.as_str();
         let func_ptr_name = format!("ptr_{}", func_name);
         let dll_handle_name = format!("hnd_{}", dll_name.replace('.', "_"));
 
@@ -782,7 +788,7 @@ impl Compiler {
         self.assembly
             .push(format!("    call [var_{}]", func_ptr_name));
 
-        if cdecl_functions.contains(func_name) {
+        if template_call.cdecl {
             let stack_args = args.len() as i64 * 4;
             if stack_args > 0 {
                 self.assembly.push(format!("    add esp, {}", stack_args));
@@ -1375,207 +1381,6 @@ fn stmt_line(stmt: &Stmt) -> usize {
         | Stmt::StructureDef { line, .. }
         | Stmt::FieldAssign { line, .. } => *line,
     }
-}
-
-pub(crate) fn common_dlls() -> std::collections::HashMap<&'static str, &'static str> {
-    std::collections::HashMap::from([
-        ("MessageBoxA", "user32.dll"),
-        ("MessageBoxW", "user32.dll"),
-        ("FindWindowA", "user32.dll"),
-        ("FindWindowW", "user32.dll"),
-        ("SetWindowTextA", "user32.dll"),
-        ("SetWindowTextW", "user32.dll"),
-        ("GetWindowTextA", "user32.dll"),
-        ("GetWindowTextW", "user32.dll"),
-        ("ShowWindow", "user32.dll"),
-        ("SetForegroundWindow", "user32.dll"),
-        ("GetAsyncKeyState", "user32.dll"),
-        ("GetKeyState", "user32.dll"),
-        ("keybd_event", "user32.dll"),
-        ("mouse_event", "user32.dll"),
-        ("SendInput", "user32.dll"),
-        ("GetCursorPos", "user32.dll"),
-        ("SetCursorPos", "user32.dll"),
-        ("CreateWindowExA", "user32.dll"),
-        ("CreateWindowExW", "user32.dll"),
-        ("DestroyWindow", "user32.dll"),
-        ("RegisterClassExA", "user32.dll"),
-        ("RegisterClassExW", "user32.dll"),
-        ("GetMessageA", "user32.dll"),
-        ("GetMessageW", "user32.dll"),
-        ("PeekMessageA", "user32.dll"),
-        ("PeekMessageW", "user32.dll"),
-        ("DispatchMessageA", "user32.dll"),
-        ("DispatchMessageW", "user32.dll"),
-        ("TranslateMessage", "user32.dll"),
-        ("EnumWindows", "user32.dll"),
-        ("EnumChildWindows", "user32.dll"),
-        ("GetWindowThreadProcessId", "user32.dll"),
-        ("GetSystemMetrics", "user32.dll"),
-        ("OpenClipboard", "user32.dll"),
-        ("CloseClipboard", "user32.dll"),
-        ("EmptyClipboard", "user32.dll"),
-        ("GetClipboardData", "user32.dll"),
-        ("SetClipboardData", "user32.dll"),
-        ("TrackPopupMenu", "user32.dll"),
-        ("CreatePopupMenu", "user32.dll"),
-        ("GetWindowPlacement", "user32.dll"),
-        ("SetWindowPlacement", "user32.dll"),
-        ("DefWindowProcA", "user32.dll"),
-        ("DefWindowProcW", "user32.dll"),
-        ("PostMessageA", "user32.dll"),
-        ("PostMessageW", "user32.dll"),
-        ("SendMessageA", "user32.dll"),
-        ("SendMessageW", "user32.dll"),
-        ("CreateFileA", "kernel32.dll"),
-        ("CreateFileW", "kernel32.dll"),
-        ("ReadFile", "kernel32.dll"),
-        ("WriteFile", "kernel32.dll"),
-        ("CloseHandle", "kernel32.dll"),
-        ("GetFileSizeEx", "kernel32.dll"),
-        ("SetFilePointerEx", "kernel32.dll"),
-        ("CreateFileMappingA", "kernel32.dll"),
-        ("CreateFileMappingW", "kernel32.dll"),
-        ("MapViewOfFile", "kernel32.dll"),
-        ("UnmapViewOfFile", "kernel32.dll"),
-        ("CreateProcessA", "kernel32.dll"),
-        ("CreateProcessW", "kernel32.dll"),
-        ("OpenProcess", "kernel32.dll"),
-        ("TerminateProcess", "kernel32.dll"),
-        ("GetExitCodeProcess", "kernel32.dll"),
-        ("GetCurrentProcessId", "kernel32.dll"),
-        ("GetCurrentThreadId", "kernel32.dll"),
-        ("CreateToolhelp32Snapshot", "kernel32.dll"),
-        ("Process32First", "kernel32.dll"),
-        ("Process32Next", "kernel32.dll"),
-        ("Module32First", "kernel32.dll"),
-        ("Module32Next", "kernel32.dll"),
-        ("Thread32First", "kernel32.dll"),
-        ("Thread32Next", "kernel32.dll"),
-        ("VirtualAlloc", "kernel32.dll"),
-        ("VirtualFree", "kernel32.dll"),
-        ("VirtualAllocEx", "kernel32.dll"),
-        ("VirtualFreeEx", "kernel32.dll"),
-        ("VirtualProtect", "kernel32.dll"),
-        ("ReadProcessMemory", "kernel32.dll"),
-        ("WriteProcessMemory", "kernel32.dll"),
-        ("CreateRemoteThread", "kernel32.dll"),
-        ("WaitForSingleObject", "kernel32.dll"),
-        ("WaitForMultipleObjects", "kernel32.dll"),
-        ("CreateEventA", "kernel32.dll"),
-        ("CreateEventW", "kernel32.dll"),
-        ("SetEvent", "kernel32.dll"),
-        ("ResetEvent", "kernel32.dll"),
-        ("CreateMutexA", "kernel32.dll"),
-        ("CreateMutexW", "kernel32.dll"),
-        ("ReleaseMutex", "kernel32.dll"),
-        ("Sleep", "kernel32.dll"),
-        ("GetTickCount", "kernel32.dll"),
-        ("GetTickCount64", "kernel32.dll"),
-        ("QueryPerformanceCounter", "kernel32.dll"),
-        ("QueryPerformanceFrequency", "kernel32.dll"),
-        ("GetLastError", "kernel32.dll"),
-        ("SetLastError", "kernel32.dll"),
-        ("FormatMessageA", "kernel32.dll"),
-        ("FormatMessageW", "kernel32.dll"),
-        ("GetModuleHandleA", "kernel32.dll"),
-        ("GetModuleHandleW", "kernel32.dll"),
-        ("GetProcAddress", "kernel32.dll"),
-        ("LoadLibraryA", "kernel32.dll"),
-        ("LoadLibraryW", "kernel32.dll"),
-        ("FreeLibrary", "kernel32.dll"),
-        ("Beep", "kernel32.dll"),
-        ("GetCommandLineA", "kernel32.dll"),
-        ("GetCommandLineW", "kernel32.dll"),
-        ("GetEnvironmentVariableA", "kernel32.dll"),
-        ("GetEnvironmentVariableW", "kernel32.dll"),
-        ("SetEnvironmentVariableA", "kernel32.dll"),
-        ("SetEnvironmentVariableW", "kernel32.dll"),
-        ("CreateThread", "kernel32.dll"),
-        ("OpenThread", "kernel32.dll"),
-        ("SuspendThread", "kernel32.dll"),
-        ("ResumeThread", "kernel32.dll"),
-        ("GetThreadContext", "kernel32.dll"),
-        ("SetThreadContext", "kernel32.dll"),
-        ("InitializeCriticalSection", "kernel32.dll"),
-        ("EnterCriticalSection", "kernel32.dll"),
-        ("LeaveCriticalSection", "kernel32.dll"),
-        ("DeleteCriticalSection", "kernel32.dll"),
-        ("GetSystemTime", "kernel32.dll"),
-        ("GetLocalTime", "kernel32.dll"),
-        ("SystemTimeToFileTime", "kernel32.dll"),
-        ("FileTimeToSystemTime", "kernel32.dll"),
-        ("GetComputerNameA", "kernel32.dll"),
-        ("GetComputerNameW", "kernel32.dll"),
-        ("GetVersionExA", "kernel32.dll"),
-        ("GetVersionExW", "kernel32.dll"),
-        ("RegOpenKeyExA", "advapi32.dll"),
-        ("RegOpenKeyExW", "advapi32.dll"),
-        ("RegQueryValueExA", "advapi32.dll"),
-        ("RegQueryValueExW", "advapi32.dll"),
-        ("RegSetValueExA", "advapi32.dll"),
-        ("RegSetValueExW", "advapi32.dll"),
-        ("RegCreateKeyExA", "advapi32.dll"),
-        ("RegCreateKeyExW", "advapi32.dll"),
-        ("RegDeleteKeyA", "advapi32.dll"),
-        ("RegDeleteKeyW", "advapi32.dll"),
-        ("OpenProcessToken", "advapi32.dll"),
-        ("GetTokenInformation", "advapi32.dll"),
-        ("AdjustTokenPrivileges", "advapi32.dll"),
-        ("LookupPrivilegeValueA", "advapi32.dll"),
-        ("LookupPrivilegeValueW", "advapi32.dll"),
-        ("LogonUserA", "advapi32.dll"),
-        ("LogonUserW", "advapi32.dll"),
-        ("CreateProcessWithTokenW", "advapi32.dll"),
-        ("ImpersonateLoggedOnUser", "advapi32.dll"),
-        ("ShellExecuteA", "shell32.dll"),
-        ("ShellExecuteW", "shell32.dll"),
-        ("ShellExecuteExA", "shell32.dll"),
-        ("ShellExecuteExW", "shell32.dll"),
-        ("SHGetKnownFolderPath", "shell32.dll"),
-        ("SHCreateDirectoryExA", "shell32.dll"),
-        ("SHCreateDirectoryExW", "shell32.dll"),
-        ("PathCombineA", "shlwapi.dll"),
-        ("PathCombineW", "shlwapi.dll"),
-        ("PathFileExistsA", "shlwapi.dll"),
-        ("PathFileExistsW", "shlwapi.dll"),
-        ("EnumProcesses", "psapi.dll"),
-        ("EnumProcessModules", "psapi.dll"),
-        ("GetModuleBaseNameA", "psapi.dll"),
-        ("GetModuleBaseNameW", "psapi.dll"),
-        ("GetModuleFileNameExA", "psapi.dll"),
-        ("GetModuleFileNameExW", "psapi.dll"),
-        ("InternetOpenA", "wininet.dll"),
-        ("InternetOpenUrlA", "wininet.dll"),
-        ("InternetReadFile", "wininet.dll"),
-        ("WinHttpOpen", "winhttp.dll"),
-        ("WinHttpConnect", "winhttp.dll"),
-        ("WinHttpOpenRequest", "winhttp.dll"),
-        ("WinHttpSendRequest", "winhttp.dll"),
-        ("WinHttpReceiveResponse", "winhttp.dll"),
-        ("WinHttpReadData", "winhttp.dll"),
-        ("system", "msvcrt.dll"),
-        ("printf", "msvcrt.dll"),
-        ("scanf", "msvcrt.dll"),
-        ("time", "msvcrt.dll"),
-        ("sprintf", "msvcrt.dll"),
-        ("sscanf", "msvcrt.dll"),
-        ("malloc", "msvcrt.dll"),
-        ("free", "msvcrt.dll"),
-        ("atoi", "msvcrt.dll"),
-        ("atof", "msvcrt.dll"),
-        ("strlen", "msvcrt.dll"),
-        ("strcpy", "msvcrt.dll"),
-        ("strcat", "msvcrt.dll"),
-        ("strcmp", "msvcrt.dll"),
-    ])
-}
-
-pub(crate) fn cdecl_functions() -> std::collections::HashSet<&'static str> {
-    std::collections::HashSet::from([
-        "system", "printf", "scanf", "time", "sprintf", "sscanf", "malloc", "free",
-        "atoi", "atof", "strlen", "strcpy", "strcat", "strcmp",
-    ])
 }
 
 fn split_field_access(value: &str) -> (String, String) {
