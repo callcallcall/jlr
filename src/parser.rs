@@ -16,6 +16,8 @@ impl Compiler {
                     self.parse_function()?;
                 } else if t.ttype == "KEYWORD" && t.value == "template" {
                     self.parse_template()?;
+                } else if t.ttype == "KEYWORD" && t.value == "structure" {
+                    self.parse_structure_def()?;
                 } else if t.ttype == "KEYWORD" && t.value == "start" {
                     self.parse_main()?;
                     break;
@@ -60,6 +62,12 @@ impl Compiler {
 
         let start_line = line_num;
 
+        if token.ttype == "KEYWORD" && token.value == "structure" {
+            let mut stmt = self.parse_structure_def()?;
+            stmt.set_line(start_line);
+            return Ok(Some(stmt));
+        }
+
         if token.ttype == "IDENTIFIER" {
             let next_token = self.peek(1).cloned();
             if let Some(nt) = &next_token {
@@ -71,6 +79,11 @@ impl Compiler {
             }
             if self.peek(1).map(|t| t.ttype.as_str()) == Some("LBRACKET") {
                 let mut stmt = self.parse_array_assignment()?;
+                stmt.set_line(start_line);
+                return Ok(Some(stmt));
+            }
+            if self.peek(1).map(|t| t.ttype.as_str()) == Some("DOT") {
+                let mut stmt = self.parse_field_assignment()?;
                 stmt.set_line(start_line);
                 return Ok(Some(stmt));
             }
@@ -225,6 +238,23 @@ impl Compiler {
         }
     }
 
+    pub fn parse_field_assignment(&mut self) -> Result<Stmt, CompileError> {
+        let var_token = self.expect("IDENTIFIER")?;
+        self.expect("DOT")?;
+        let field_token = self.expect("IDENTIFIER")?;
+        self.expect("ASSIGN")?;
+        let value = match self.parse_expression()? {
+            Some(e) => e,
+            None => compile_err!("Expected value after '=' in field assignment"),
+        };
+        Ok(Stmt::FieldAssign {
+            var: var_token.value,
+            field: field_token.value,
+            value: Box::new(value),
+            line: 0,
+        })
+    }
+
     pub fn parse_array_assignment(&mut self) -> Result<Stmt, CompileError> {
         let var_token = self.expect("IDENTIFIER")?;
         self.expect("LBRACKET")?;
@@ -263,6 +293,39 @@ impl Compiler {
                     var: var_name,
                     expr: Expr::ArrayCreate {
                         size: Box::new(size),
+                    },
+                    line: 0,
+                });
+            }
+        }
+
+        if let Some(t) = self.peek(0) {
+            if t.ttype == "IDENTIFIER"
+                && self.peek(1).map(|t| t.ttype.as_str()) == Some("LPAREN")
+                && self.structures.contains_key(&t.value)
+            {
+                let struct_name = t.value.clone();
+                self.consume(); // structure name
+                self.expect("LPAREN")?;
+                let mut fields: Vec<Expr> = Vec::new();
+                while self.peek(0).is_some()
+                    && self.peek(0).unwrap().ttype != "RPAREN"
+                {
+                    let expr = match self.parse_expression()? {
+                        Some(e) => e,
+                        None => compile_err!("Expected expression in structure construction"),
+                    };
+                    fields.push(expr);
+                    if self.peek(0).map(|t| t.ttype.as_str()) == Some("COMMA") {
+                        self.consume();
+                    }
+                }
+                self.expect("RPAREN")?;
+                return Ok(Stmt::Assign {
+                    var: var_name,
+                    expr: Expr::StructureCreate {
+                        name: struct_name,
+                        fields,
                     },
                     line: 0,
                 });
@@ -322,6 +385,47 @@ impl Compiler {
         })
     }
 
+    pub fn parse_structure_def(&mut self) -> Result<Stmt, CompileError> {
+        self.expect("KEYWORD")?;
+
+        let name_token = self.expect("IDENTIFIER")?;
+        let name = name_token.value.clone();
+
+        if self.structures.contains_key(&name) {
+            compile_err!("Structure '{}' already defined", name);
+        }
+
+        self.expect("LBRACE")?;
+        let mut fields: Vec<String> = Vec::new();
+        loop {
+            match self.peek(0) {
+                Some(t) if t.ttype == "IDENTIFIER" => {
+                    let field_token = self.consume().unwrap();
+                    fields.push(field_token.value.clone());
+                }
+                Some(t) if t.ttype == "COMMA" => {
+                    self.consume();
+                }
+                _ => break,
+            }
+            if self.peek(0).map(|t| t.ttype.as_str()) == Some("RBRACE") {
+                break;
+            }
+        }
+        self.expect("RBRACE")?;
+
+        if fields.is_empty() {
+            compile_err!("Structure '{}' needs at least one field", name);
+        }
+        self.structures.insert(name.clone(), fields.clone());
+
+        Ok(Stmt::StructureDef {
+            name,
+            fields,
+            line: 0,
+        })
+    }
+
     pub fn parse_function_call(&mut self) -> Result<crate::ast::FuncCall, CompileError> {
         self.expect("KEYWORD")?;
 
@@ -352,7 +456,20 @@ impl Compiler {
 
         let mut args: Vec<JLToken> = Vec::new();
         while let Some(t) = self.peek(0) {
-            if t.ttype == "STRING" || t.ttype == "VARREF" || t.ttype == "NUMBER" {
+            if t.ttype == "STRING" || t.ttype == "NUMBER" {
+                args.push(self.consume().unwrap());
+            } else if t.ttype == "VARREF"
+                && self.peek(1).map(|t| t.ttype.as_str()) == Some("DOT")
+            {
+                let var_token = self.consume().unwrap();
+                self.consume(); // DOT
+                let field_token = self.expect("IDENTIFIER")?;
+                args.push(JLToken::new(
+                    "FIELDACCESS",
+                    format!("{}.{}", var_token.value, field_token.value),
+                    var_token.line,
+                ));
+            } else if t.ttype == "VARREF" {
                 args.push(self.consume().unwrap());
             } else {
                 break;
@@ -1101,6 +1218,17 @@ impl Compiler {
             }
             self.consume();
             return Ok(Some(expr));
+        } else if (token.ttype == "VARREF" || token.ttype == "IDENTIFIER")
+            && self.peek(1).is_some()
+            && self.peek(1).unwrap().ttype == "DOT"
+        {
+            let var_token = self.consume().unwrap();
+            self.consume();
+            let field_token = self.expect("IDENTIFIER")?;
+            return Ok(Some(Expr::FieldAccess {
+                var: var_token.value,
+                field: field_token.value,
+            }));
         } else if (token.ttype == "VARREF" || token.ttype == "IDENTIFIER")
             && self.peek(1).is_some()
             && self.peek(1).unwrap().ttype == "KEYWORD"

@@ -102,6 +102,10 @@ impl Compiler {
             Expr::ArrayCreate { .. } => {
                 compile_err!("Array creation is only allowed in an assignment")
             }
+            Expr::StructureCreate { .. } => compile_err!("StructureCreate is only allowed in an assignment"),
+            Expr::FieldAccess { var, field } => {
+                self.compile_field_access(var, field)
+            }
             Expr::ArrayIndex { array, index } => {
                 self.compile_array_index(array, index)
             }
@@ -786,6 +790,69 @@ impl Compiler {
         Ok("eax".to_string())
     }
 
+    pub fn compile_field_access(&mut self, var: &str, field: &str) -> Result<String, CompileError> {
+        let struct_name = self.structure_vars.get(var).cloned()
+            .ok_or_else(|| crate::error::CompileError::new(format!("Structure '{}' not defined", var)))?;
+        let fields = self.structures.get(&struct_name)
+            .ok_or_else(|| crate::error::CompileError::new(format!("Structure '{}' not defined", struct_name)))?;
+        let offset = fields
+            .iter()
+            .position(|f| f == field)
+            .ok_or_else(|| crate::error::CompileError::new(format!("Structure '{}' has no field '{}'", struct_name, field)))?;
+
+        let var_symbol = self.variables.get(var)
+            .ok_or_else(|| crate::error::CompileError::new(format!("Structure '{}' not defined", var)))?
+            .clone();
+
+        self.assembly.push(format!("    mov eax, dword [{} + {}]", var_symbol, offset * 4));
+        Ok("eax".to_string())
+    }
+
+    pub fn compile_structure_create(&mut self, target_var: &str, name: &str, fields: &[Expr]) -> Result<(), CompileError> {
+        let decl_fields = self.structures.get(name).cloned()
+            .ok_or_else(|| crate::error::CompileError::new(format!("Structure '{}' not defined", name)))?;
+        if fields.len() != decl_fields.len() {
+            compile_err!(
+                "Structure '{}' expects {} fields, got {}",
+                name, decl_fields.len(), fields.len()
+            );
+        }
+
+        if !self.variables.contains_key(target_var) {
+            self.variables.insert(target_var.to_string(), format!("var_{}", target_var));
+            self.bss_section.push(format!("var_{} resd {}", target_var, decl_fields.len()));
+        }
+        self.structure_vars.insert(target_var.to_string(), name.to_string());
+
+        let var_symbol = self.variables.get(target_var).unwrap().clone();
+
+        for (i, field_expr) in fields.iter().enumerate() {
+            let _ = self.compile_expression(field_expr)?;
+            self.assembly.push(format!("    mov dword [{} + {}], eax", var_symbol, i * 4));
+        }
+
+        Ok(())
+    }
+
+    pub fn compile_field_assign(&mut self, var: &str, field: &str, value: &Expr) -> Result<(), CompileError> {
+        let struct_name = self.structure_vars.get(var).cloned()
+            .ok_or_else(|| crate::error::CompileError::new(format!("Structure '{}' not defined", var)))?;
+        let fields = self.structures.get(&struct_name)
+            .ok_or_else(|| crate::error::CompileError::new(format!("Structure '{}' not defined", struct_name)))?;
+        let offset = fields
+            .iter()
+            .position(|f| f == field)
+            .ok_or_else(|| crate::error::CompileError::new(format!("Structure '{}' has no field '{}'", struct_name, field)))?;
+
+        let var_symbol = self.variables.get(var)
+            .ok_or_else(|| crate::error::CompileError::new(format!("Structure '{}' not defined", var)))?
+            .clone();
+
+        let _ = self.compile_expression(value)?;
+        self.assembly.push(format!("    mov dword [{} + {}], eax", var_symbol, offset * 4));
+        Ok(())
+    }
+
     pub fn compile_array_index(&mut self, array: &str, index: &Expr) -> Result<String, CompileError> {
         if !self.arrays.contains_key(array) {
             compile_err!("Array '{}' not defined", array);
@@ -809,6 +876,13 @@ impl Compiler {
         if let Some(size) = self.arrays.get(&varname) {
             self.assembly.push(format!("    mov eax, {}", size));
             return Ok("eax".to_string());
+        }
+
+        if let Some(struct_name) = self.structure_vars.get(&varname) {
+            if let Some(fields) = self.structures.get(struct_name) {
+                self.assembly.push(format!("    mov eax, {}", fields.len()));
+                return Ok("eax".to_string());
+            }
         }
 
         if !self.variables.contains_key(&varname) {

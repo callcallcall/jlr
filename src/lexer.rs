@@ -165,7 +165,7 @@ impl Compiler {
                         "endwhile", "random", "and", "or", "swap", "getkey", "as", "switch",
                         "case", "default", "endswitch", "do", "until", "function", "call",
                         "endfunction", "template", "endtemplate", "calltemplate", "mod",
-                        "length", "readword", "readchar", "array",
+                        "length", "readword", "readchar", "array", "structure",
                     ];
                     if keywords.contains(&word.as_str()) {
                         tokens.push(JLToken::new("KEYWORD", word, line_num));
@@ -182,6 +182,15 @@ impl Compiler {
                     tokens.push(JLToken::new("NUMBER", val.to_string(), line_num));
                 } else if ch == '=' {
                     tokens.push(JLToken::new("ASSIGN", "=", line_num));
+                    i += 1;
+                } else if ch == '.' {
+                    tokens.push(JLToken::new("DOT", ".", line_num));
+                    i += 1;
+                } else if ch == '{' {
+                    tokens.push(JLToken::new("LBRACE", "{", line_num));
+                    i += 1;
+                } else if ch == '}' {
+                    tokens.push(JLToken::new("RBRACE", "}", line_num));
                     i += 1;
                 } else if ch == ':' {
                     tokens.push(JLToken::new("COLON", ":", line_num));

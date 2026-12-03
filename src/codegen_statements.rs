@@ -77,6 +77,10 @@ impl Compiler {
             Stmt::Return { value, .. } => self.compile_return(&value),
             Stmt::Swap { var1, var2, .. } => self.compile_swap(&var1, &var2),
             Stmt::Comment { .. } => Ok(()),
+            Stmt::StructureDef { .. } => Ok(()),
+            Stmt::FieldAssign { var, field, value, .. } => {
+                self.compile_field_assign(&var, &field, &value)
+            }
             Stmt::FunctionDef { .. } => Ok(()),
             Stmt::TemplateDef { .. } => Ok(()),
         }
@@ -128,6 +132,24 @@ impl Compiler {
                     self.assembly.push("    call _printf".to_string());
                     self.assembly.push("    add esp, 4".to_string());
                 }
+            } else if arg.ttype == "FIELDACCESS" {
+                let (var, field) = split_field_access(&arg.value);
+                let _ = self.compile_field_access(&var, &field)?;
+                self.assembly.push("    push eax".to_string());
+                let format_str = "%d".to_string();
+                let string_label = if let Some(l) = self.string_pool.get(&format_str) {
+                    l.clone()
+                } else {
+                    let string_label = format!("str_{}", self.string_counter);
+                    self.string_counter += 1;
+                    self.data_section
+                        .push(format!("{} db \"{}\", 0", string_label, format_str));
+                    self.string_pool.insert(format_str.clone(), string_label.clone());
+                    string_label
+                };
+                self.assembly.push(format!("    push {}", string_label));
+                self.assembly.push("    call _printf".to_string());
+                self.assembly.push("    add esp, 8".to_string());
             } else if arg.ttype == "VARREF" {
                 if !self.variables.contains_key(&arg.value) {
                     self.variables
@@ -224,6 +246,10 @@ impl Compiler {
                     } else {
                         self.assembly.push(format!("    push dword [{}]", var_symbol));
                     }
+                } else if arg.ttype == "FIELDACCESS" {
+                    let (var, field) = split_field_access(&arg.value);
+                    let _ = self.compile_field_access(&var, &field)?;
+                    self.assembly.push("    push eax".to_string());
                 } else {
                     compile_err!("Only variables can be passed after the format string");
                 }
@@ -319,6 +345,12 @@ impl Compiler {
         if expr.etype() == "array_create" {
             if let Expr::ArrayCreate { size } = expr {
                 return self.compile_array_create(varname, size);
+            }
+        }
+
+        if expr.etype() == "structure_create" {
+            if let Expr::StructureCreate { name, fields } = expr {
+                return self.compile_structure_create(varname, name, fields);
             }
         }
 
@@ -1222,7 +1254,6 @@ impl Compiler {
         }
 
         self.assembly.push("    call _Beep@8".to_string());
-        self.assembly.push("    add esp, 8".to_string());
         Ok(())
     }
 
@@ -1340,7 +1371,9 @@ fn stmt_line(stmt: &Stmt) -> usize {
         | Stmt::Swap { line, .. }
         | Stmt::FunctionDef { line, .. }
         | Stmt::TemplateDef { line, .. }
-        | Stmt::ArrayAssign { line, .. } => *line,
+        | Stmt::ArrayAssign { line, .. }
+        | Stmt::StructureDef { line, .. }
+        | Stmt::FieldAssign { line, .. } => *line,
     }
 }
 
@@ -1544,3 +1577,11 @@ pub(crate) fn cdecl_functions() -> std::collections::HashSet<&'static str> {
         "atoi", "atof", "strlen", "strcpy", "strcat", "strcmp",
     ])
 }
+
+fn split_field_access(value: &str) -> (String, String) {
+    let mut parts = value.splitn(2, '.');
+    let var = parts.next().unwrap_or("").to_string();
+    let field = parts.next().unwrap_or("").to_string();
+    (var, field)
+}
+

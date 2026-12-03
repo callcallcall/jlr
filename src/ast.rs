@@ -37,6 +37,8 @@ pub enum Expr {
     },
     ArrayCreate { size: Box<Expr> },
     ArrayIndex { array: String, index: Box<Expr> },
+    FieldAccess { var: String, field: String },
+    StructureCreate { name: String, fields: Vec<Expr> },
 }
 
 impl Expr {
@@ -55,6 +57,8 @@ impl Expr {
             Expr::BinOp { .. } => "binop",
             Expr::ArrayCreate { .. } => "array_create",
             Expr::ArrayIndex { .. } => "array_index",
+            Expr::FieldAccess { .. } => "field_access",
+            Expr::StructureCreate { .. } => "structure_create",
         }
     }
 }
@@ -145,6 +149,17 @@ pub enum Stmt {
         value: Box<Expr>,
         line: usize,
     },
+    StructureDef {
+        name: String,
+        fields: Vec<String>,
+        line: usize,
+    },
+    FieldAssign {
+        var: String,
+        field: String,
+        value: Box<Expr>,
+        line: usize,
+    },
 }
 
 impl Stmt {
@@ -176,7 +191,9 @@ impl Stmt {
             | Stmt::Swap { line: l, .. }
             | Stmt::FunctionDef { line: l, .. }
             | Stmt::TemplateDef { line: l, .. }
-            | Stmt::ArrayAssign { line: l, .. } => *l = line,
+            | Stmt::ArrayAssign { line: l, .. }
+            | Stmt::StructureDef { line: l, .. }
+            | Stmt::FieldAssign { line: l, .. } => *l = line,
         }
     }
 
@@ -209,6 +226,8 @@ impl Stmt {
             Stmt::FunctionDef { .. } => "function_def",
             Stmt::TemplateDef { .. } => "template_def",
             Stmt::ArrayAssign { .. } => "array_assign",
+            Stmt::StructureDef { .. } => "structure_def",
+            Stmt::FieldAssign { .. } => "field_assign",
         }
     }
 }
