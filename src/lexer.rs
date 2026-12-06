@@ -222,15 +222,13 @@ impl Compiler {
         let token = self.consume();
         match token {
             Some(t) if t.ttype == expected_type => Ok(t),
-            Some(t) => Err(CompileError::new(format!(
-                "Expected {}, got {} at position {}",
-                expected_type,
-                t.ttype,
-                self.pos
-            ))),
+            Some(t) => Err(
+                CompileError::new(format!("Expected {}, got {}", expected_type, t.ttype))
+                    .with_line(t.line),
+            ),
             None => Err(CompileError::new(format!(
-                "Expected {}, got EOF at position {}",
-                expected_type, self.pos
+                "Expected {}, got EOF",
+                expected_type
             ))),
         }
     }

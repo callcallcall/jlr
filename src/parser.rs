@@ -8,19 +8,45 @@ impl Compiler {
     pub fn parse(&mut self, source: &str) -> Result<(), CompileError> {
         self.tokens = self.tokenize(source);
         self.pos = 0;
+        self.errors.clear();
 
         while self.pos < self.tokens.len() {
             let token = self.peek(0).cloned();
             if let Some(t) = &token {
-                if t.ttype == "KEYWORD" && t.value == "function" {
-                    self.parse_function()?;
-                } else if t.ttype == "KEYWORD" && t.value == "template" {
-                    self.parse_template()?;
-                } else if t.ttype == "KEYWORD" && t.value == "structure" {
-                    self.parse_structure_def()?;
-                } else if t.ttype == "KEYWORD" && t.value == "start" {
-                    self.parse_main()?;
-                    break;
+                let line = t.line;
+                if t.ttype == "KEYWORD" {
+                    match t.value.as_str() {
+                        "function" => {
+                            if let Err(e) = self.parse_function() {
+                                self.record_error(e, line);
+                                self.synchronize();
+                            }
+                        }
+                        "template" => {
+                            if let Err(e) = self.parse_template() {
+                                self.record_error(e, line);
+                                self.synchronize();
+                            }
+                        }
+                        "structure" => {
+                            if let Err(e) = self.parse_structure_def() {
+                                self.record_error(e, line);
+                                self.synchronize();
+                            }
+                        }
+                        "start" => {
+                            match self.parse_main() {
+                                Ok(()) => break,
+                                Err(e) => {
+                                    self.record_error(e, line);
+                                    self.synchronize();
+                                }
+                            }
+                        }
+                        _ => {
+                            self.consume();
+                        }
+                    }
                 } else {
                     self.consume();
                 }
@@ -28,7 +54,15 @@ impl Compiler {
                 break;
             }
         }
-        Ok(())
+
+        if self.errors.is_empty() {
+            Ok(())
+        } else {
+            Err(CompileError::new(format!(
+                "{} error(s) found while parsing",
+                self.errors.len()
+            )))
+        }
     }
 
     pub fn parse_main(&mut self) -> Result<(), CompileError> {
@@ -46,7 +80,24 @@ impl Compiler {
         Ok(())
     }
 
+    /// Recovery wrapper around `parse_statement_inner`. A failed statement
+    /// is recorded as a non-fatal error, the parser synchronizes to the next
+    /// statement boundary, and parsing continues — so a single bad line no
+    /// longer aborts the whole compile and every error gets reported.
     pub fn parse_statement(&mut self) -> Result<Option<Stmt>, CompileError> {
+        let start_line = self.peek(0).map(|t| t.line).unwrap_or(0);
+        match self.parse_statement_inner() {
+            Ok(v) => Ok(v),
+            Err(e) => {
+                let err_line = self.peek(0).map(|t| t.line).unwrap_or(start_line);
+                self.record_error(e, err_line);
+                self.synchronize();
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn parse_statement_inner(&mut self) -> Result<Option<Stmt>, CompileError> {
         let token = match self.peek(0) {
             Some(t) => t.clone(),
             None => return Ok(None),
@@ -72,9 +123,13 @@ impl Compiler {
             let next_token = self.peek(1).cloned();
             if let Some(nt) = &next_token {
                 if nt.ttype == "INCREMENT" || nt.ttype == "DECREMENT" {
-                    let mut stmt = self.parse_increment_decrement()?;
-                    stmt.set_line(start_line);
-                    return Ok(Some(stmt));
+                    compile_err!(
+                        "Variable references require the '$' prefix — write '${}{}' instead of '{}{}'",
+                        token.value,
+                        if nt.ttype == "INCREMENT" { "++" } else { "--" },
+                        token.value,
+                        if nt.ttype == "INCREMENT" { "++" } else { "--" }
+                    );
                 }
             }
             if self.peek(1).map(|t| t.ttype.as_str()) == Some("LBRACKET") {
@@ -105,6 +160,21 @@ impl Compiler {
                 self.consume();
                 return Ok(None);
             }
+        }
+
+        if token.ttype == "VARREF" {
+            let next_token = self.peek(1).cloned();
+            if let Some(nt) = &next_token {
+                if nt.ttype == "INCREMENT" || nt.ttype == "DECREMENT" {
+                    let mut stmt = self.parse_increment_decrement()?;
+                    stmt.set_line(start_line);
+                    return Ok(Some(stmt));
+                }
+            }
+            compile_err!(
+                "'${}' cannot start a statement here; assignment targets must be bare names (e.g. 'x = 5')",
+                token.value
+            );
         }
 
         if token.ttype == "KEYWORD" {
@@ -220,7 +290,7 @@ impl Compiler {
     }
 
     pub fn parse_increment_decrement(&mut self) -> Result<Stmt, CompileError> {
-        let var_token = self.expect("IDENTIFIER")?;
+        let var_token = self.expect("VARREF")?;
         let op_token = self.consume().expect("op token");
 
         if op_token.ttype == "INCREMENT" {
@@ -379,10 +449,10 @@ impl Compiler {
             }
         }
 
-        let expr = self.parse_expression()?;
+        let expr = self.parse_expr_required("a value after '='")?;
         Ok(Stmt::Assign {
             var: var_name,
-            expr: expr.unwrap(),
+            expr,
             line: 0,
         })
     }
@@ -438,8 +508,8 @@ impl Compiler {
         let mut args: Vec<Expr> = Vec::new();
 
         while self.peek(0).is_some() && self.peek(0).unwrap().ttype != "RPAREN" {
-            let arg = self.parse_expression()?;
-            args.push(arg.unwrap());
+            let arg = self.parse_expr_required("a function argument")?;
+            args.push(arg);
             if self.peek(0).map(|t| t.ttype.as_str()) == Some("COMMA") {
                 self.consume();
             }
@@ -454,10 +524,17 @@ impl Compiler {
     }
 
     pub fn parse_print(&mut self) -> Result<Stmt, CompileError> {
+        let print_line = self.peek(0).map(|t| t.line).unwrap_or(0);
         self.expect("KEYWORD")?;
 
         let mut args: Vec<JLToken> = Vec::new();
         while let Some(t) = self.peek(0) {
+            // Print arguments live on the same line as the `print` keyword.
+            // Stopping at a line boundary keeps a following `$var++` / `$var--`
+            // (whose `$var` would otherwise look like a print argument) intact.
+            if t.line != print_line {
+                break;
+            }
             if t.ttype == "STRING" || t.ttype == "NUMBER" {
                 args.push(self.consume().unwrap());
             } else if t.ttype == "VARREF"
@@ -469,6 +546,29 @@ impl Compiler {
                 args.push(JLToken::new(
                     "FIELDACCESS",
                     format!("{}.{}", var_token.value, field_token.value),
+                    var_token.line,
+                ));
+            } else if t.ttype == "VARREF"
+                && self.peek(1).map(|t| t.ttype.as_str()) == Some("LBRACKET")
+            {
+                // Array subscript read used as a print argument: $arr[index]
+                let var_token = self.consume().unwrap();
+                self.consume(); // LBRACKET
+                let index = match self.parse_operand()? {
+                    Some(e) => e,
+                    None => compile_err!("Expected an array index after '['"),
+                };
+                self.expect("RBRACKET")?;
+                let index_repr = match index {
+                    Expr::Number { value } => value.to_string(),
+                    Expr::Varref { name } => name,
+                    _ => compile_err!(
+                        "Array index in a print argument must be a number or a variable"
+                    ),
+                };
+                args.push(JLToken::new(
+                    "ARRAYINDEX",
+                    format!("{}[{}]", var_token.value, index_repr),
                     var_token.line,
                 ));
             } else if t.ttype == "VARREF" {
@@ -524,7 +624,7 @@ impl Compiler {
                 },
                 line: 0,
             })
-        } else if token.ttype == "VARREF" || token.ttype == "IDENTIFIER" {
+        } else if token.ttype == "VARREF" {
             let var_token = self.consume().unwrap();
             Ok(Stmt::Sleep {
                 ms: Expr::Varref {
@@ -562,7 +662,7 @@ impl Compiler {
                     count = Some(Count::Number {
                         value: v.value.parse().unwrap_or(0),
                     });
-                } else if count_token.ttype == "VARREF" || count_token.ttype == "IDENTIFIER" {
+                } else if count_token.ttype == "VARREF" {
                     let v = self.consume().unwrap();
                     count = Some(Count::Varref { name: v.value });
                 } else if count_token.ttype == "KEYWORD" && count_token.value == "forever" {
@@ -597,9 +697,9 @@ impl Compiler {
         };
         let _ = token;
 
-        let expr = self.parse_expression()?;
+        let command = self.parse_expr_required("an expression after 'exec'")?;
         Ok(Stmt::Exec {
-            command: expr.unwrap(),
+            command,
             line: 0,
         })
     }
@@ -765,7 +865,7 @@ impl Compiler {
     pub fn parse_switch(&mut self) -> Result<Stmt, CompileError> {
         self.expect("KEYWORD")?;
 
-        let var_token = self.expect("IDENTIFIER")?;
+        let var_token = self.expect("VARREF")?;
 
         let mut cases: Vec<Case> = Vec::new();
         let mut default_case: Option<Vec<Stmt>> = None;
@@ -842,8 +942,7 @@ impl Compiler {
 
         if self.peek(0).is_some()
             && (self.peek(0).unwrap().ttype == "NUMBER"
-                || self.peek(0).unwrap().ttype == "VARREF"
-                || self.peek(0).unwrap().ttype == "IDENTIFIER")
+                || self.peek(0).unwrap().ttype == "VARREF")
         {
             let freq_token = self.consume().unwrap();
             if freq_token.ttype == "NUMBER" {
@@ -858,8 +957,7 @@ impl Compiler {
 
             if self.peek(0).is_some()
                 && (self.peek(0).unwrap().ttype == "NUMBER"
-                    || self.peek(0).unwrap().ttype == "VARREF"
-                    || self.peek(0).unwrap().ttype == "IDENTIFIER")
+                    || self.peek(0).unwrap().ttype == "VARREF")
             {
                 let duration_token = self.consume().unwrap();
                 if duration_token.ttype == "NUMBER" {
@@ -892,7 +990,6 @@ impl Compiler {
                 return_value = Some(self.parse_random_call()?);
             } else if self.peek(0).unwrap().ttype == "NUMBER"
                 || self.peek(0).unwrap().ttype == "VARREF"
-                || self.peek(0).unwrap().ttype == "IDENTIFIER"
                 || self.peek(0).unwrap().ttype == "STRING"
             {
                 return_value = self.parse_expression()?;
@@ -909,7 +1006,7 @@ impl Compiler {
         self.expect("KEYWORD")?;
 
         let var1_token = self.consume().unwrap();
-        if var1_token.ttype != "IDENTIFIER" && var1_token.ttype != "VARREF" {
+        if var1_token.ttype != "VARREF" {
             compile_err!("Expected variable name after 'swap', got {}", var1_token.ttype);
         }
 
@@ -922,7 +1019,7 @@ impl Compiler {
         }
 
         let var2_token = self.consume().unwrap();
-        if var2_token.ttype != "IDENTIFIER" && var2_token.ttype != "VARREF" {
+        if var2_token.ttype != "VARREF" {
             compile_err!(
                 "Expected variable name after 'and', got {}",
                 var2_token.ttype
@@ -1018,7 +1115,7 @@ impl Compiler {
                 is_output = true;
             }
 
-            let arg = self.parse_expression()?.unwrap();
+            let arg = self.parse_expr_required("a function argument")?;
             args.push(arg);
             arg_is_output.push(is_output);
 
@@ -1131,8 +1228,7 @@ impl Compiler {
 
     pub fn parse_single_condition(&mut self) -> Result<Condition, CompileError> {
         if self.peek(0).is_some()
-            && (self.peek(0).unwrap().ttype == "VARREF"
-                || self.peek(0).unwrap().ttype == "IDENTIFIER")
+            && self.peek(0).unwrap().ttype == "VARREF"
             && self.peek(1).is_some()
             && self.peek(1).unwrap().ttype == "KEYWORD"
             && self.peek(1).unwrap().value == "length"
@@ -1150,7 +1246,6 @@ impl Compiler {
 
             let right_token = self.consume().unwrap();
             if !(right_token.ttype == "NUMBER"
-                || right_token.ttype == "IDENTIFIER"
                 || right_token.ttype == "VARREF"
                 || right_token.ttype == "STRING"
                 || (right_token.ttype == "KEYWORD"
@@ -1182,7 +1277,6 @@ impl Compiler {
             let op_token = self.consume().unwrap();
             let right_token = self.consume().unwrap();
             if !(right_token.ttype == "NUMBER"
-                || right_token.ttype == "IDENTIFIER"
                 || right_token.ttype == "VARREF"
                 || right_token.ttype == "STRING"
                 || (right_token.ttype == "KEYWORD"
@@ -1199,7 +1293,6 @@ impl Compiler {
             self.consume();
             let right_token = self.consume().unwrap();
             if right_token.ttype != "NUMBER"
-                && right_token.ttype != "IDENTIFIER"
                 && right_token.ttype != "VARREF"
             {
                 compile_err!("Invalid right operand after '='");
@@ -1212,7 +1305,6 @@ impl Compiler {
             });
         } else {
             if left_token.ttype == "VARREF"
-                || left_token.ttype == "IDENTIFIER"
                 || (left_token.ttype == "KEYWORD"
                     && (left_token.value == "true" || left_token.value == "false"))
             {
@@ -1229,6 +1321,20 @@ impl Compiler {
         }
     }
 
+    // Like parse_expression, but turns a missing/invalid operand into a clear
+    // compile error instead of a panic. Used where an expression is required
+    // (assignment RHS, `exec`, call arguments, parenthesised groups). Since
+    // reads now need the '$' prefix, a bare name here is the usual culprit.
+    fn parse_expr_required(&mut self, context: &str) -> Result<Expr, CompileError> {
+        match self.parse_expression()? {
+            Some(e) => Ok(e),
+            None => compile_err!(
+                "Expected {} — variable reads use the '$' prefix, e.g. '$x'",
+                context
+            ),
+        }
+    }
+
     pub fn parse_operand(&mut self) -> Result<Option<Expr>, CompileError> {
         let token = match self.peek(0) {
             Some(t) => t.clone(),
@@ -1237,13 +1343,13 @@ impl Compiler {
 
         if token.ttype == "LPAREN" {
             self.consume();
-            let expr = self.parse_expression()?.unwrap();
+            let expr = self.parse_expr_required("an expression inside '('")?;
             if self.peek(0).is_none() || self.peek(0).unwrap().ttype != "RPAREN" {
                 compile_err!("Expected closing parenthesis at line {}", token.line);
             }
             self.consume();
             return Ok(Some(expr));
-        } else if (token.ttype == "VARREF" || token.ttype == "IDENTIFIER")
+        } else if token.ttype == "VARREF"
             && self.peek(1).is_some()
             && self.peek(1).unwrap().ttype == "DOT"
         {
@@ -1254,7 +1360,7 @@ impl Compiler {
                 var: var_token.value,
                 field: field_token.value,
             }));
-        } else if (token.ttype == "VARREF" || token.ttype == "IDENTIFIER")
+        } else if token.ttype == "VARREF"
             && self.peek(1).is_some()
             && self.peek(1).unwrap().ttype == "KEYWORD"
             && self.peek(1).unwrap().value == "length"
@@ -1264,7 +1370,7 @@ impl Compiler {
             return Ok(Some(Expr::Length {
                 var: var_token.value,
             }));
-        } else if (token.ttype == "VARREF" || token.ttype == "IDENTIFIER")
+        } else if token.ttype == "VARREF"
             && self.peek(1).is_some()
             && self.peek(1).unwrap().ttype == "LBRACKET"
         {
@@ -1287,7 +1393,7 @@ impl Compiler {
             return Ok(Some(Expr::Number {
                 value: token.value.parse().unwrap_or(0),
             }));
-        } else if token.ttype == "VARREF" || token.ttype == "IDENTIFIER" {
+        } else if token.ttype == "VARREF" {
             self.consume();
             return Ok(Some(Expr::Varref {
                 name: token.value,
@@ -1512,7 +1618,7 @@ impl Compiler {
             Expr::Number {
                 value: pos_token.value.parse().unwrap_or(0),
             }
-        } else if pos_token.ttype == "IDENTIFIER" || pos_token.ttype == "VARREF" {
+        } else if pos_token.ttype == "VARREF" {
             Expr::Varref {
                 name: pos_token.value.clone(),
             }
@@ -1544,7 +1650,7 @@ impl Compiler {
             Expr::Number {
                 value: pos_token.value.parse().unwrap_or(0),
             }
-        } else if pos_token.ttype == "IDENTIFIER" || pos_token.ttype == "VARREF" {
+        } else if pos_token.ttype == "VARREF" {
             Expr::Varref {
                 name: pos_token.value.clone(),
             }
@@ -1580,12 +1686,12 @@ impl Compiler {
         self.expect("KEYWORD")?;
 
         let min_token = self.consume().unwrap();
-        if min_token.ttype != "NUMBER" && min_token.ttype != "VARREF" && min_token.ttype != "IDENTIFIER" {
+        if min_token.ttype != "NUMBER" && min_token.ttype != "VARREF" {
             compile_err!("Expected number or variable after 'random'");
         }
 
         let max_token = self.consume().unwrap();
-        if max_token.ttype != "NUMBER" && max_token.ttype != "VARREF" && max_token.ttype != "IDENTIFIER" {
+        if max_token.ttype != "NUMBER" && max_token.ttype != "VARREF" {
             compile_err!("Expected number or variable after min value in 'random'");
         }
 

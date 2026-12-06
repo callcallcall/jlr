@@ -60,7 +60,14 @@ fn main() {
     let mut compiler = jlr::JLCompiler::new();
     compiler.preserve_comments = comments_enabled;
     if let Err(e) = compiler.parse(&source_code) {
-        eprintln!("Exception: {}", e.message);
+        if compiler.errors.is_empty() {
+            eprintln!("{}", e);
+        } else {
+            eprintln!("Found {} error(s):", compiler.errors.len());
+            for err in &compiler.errors {
+                eprintln!("  {}", err);
+            }
+        }
         process::exit(1);
     }
     let asm = compiler.generate_asm();

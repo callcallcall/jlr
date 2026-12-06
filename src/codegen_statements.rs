@@ -193,6 +193,24 @@ impl Compiler {
                     self.assembly.push("    call _printf".to_string());
                     self.assembly.push("    add esp, 8".to_string());
                 }
+            } else if arg.ttype == "ARRAYINDEX" {
+                let (array, index_expr) = parse_arrayindex_token(&arg.value);
+                let _ = self.compile_array_index(&array, &index_expr)?;
+                self.assembly.push("    push eax".to_string());
+                let format_str = "%d".to_string();
+                let string_label = if let Some(l) = self.string_pool.get(&format_str) {
+                    l.clone()
+                } else {
+                    let string_label = format!("str_{}", self.string_counter);
+                    self.string_counter += 1;
+                    self.data_section
+                        .push(format!("{} db \"{}\", 0", string_label, format_str));
+                    self.string_pool.insert(format_str.clone(), string_label.clone());
+                    string_label
+                };
+                self.assembly.push(format!("    push {}", string_label));
+                self.assembly.push("    call _printf".to_string());
+                self.assembly.push("    add esp, 8".to_string());
             }
         } else if args.len() == 0 {
             if self.string_pool.contains_key("\n") {
@@ -260,6 +278,10 @@ impl Compiler {
                 } else if arg.ttype == "FIELDACCESS" {
                     let (var, field) = split_field_access(&arg.value);
                     let _ = self.compile_field_access(&var, &field)?;
+                    self.assembly.push("    push eax".to_string());
+                } else if arg.ttype == "ARRAYINDEX" {
+                    let (array, index_expr) = parse_arrayindex_token(&arg.value);
+                    let _ = self.compile_array_index(&array, &index_expr)?;
                     self.assembly.push("    push eax".to_string());
                 } else {
                     compile_err!("Only variables can be passed after the format string");
@@ -964,7 +986,7 @@ impl Compiler {
                     if t.ttype == "NUMBER" {
                         self.assembly
                             .push(format!("    mov eax, {}", t.value));
-                    } else if t.ttype == "VARREF" || t.ttype == "IDENTIFIER" {
+                    } else if t.ttype == "VARREF" {
                         let varname = t.value.clone();
                         if !self.variables.contains_key(&varname) {
                             self.variables
@@ -993,7 +1015,7 @@ impl Compiler {
             if right.ttype == "NUMBER" {
                 self.assembly
                     .push(format!("    mov ebx, {}", right.value));
-            } else if right.ttype == "VARREF" || right.ttype == "IDENTIFIER" {
+            } else if right.ttype == "VARREF" {
                 let varname = right.value.clone();
                 if !self.variables.contains_key(&varname) {
                     self.variables
@@ -1087,7 +1109,7 @@ impl Compiler {
                     if t.ttype == "NUMBER" {
                         self.assembly
                             .push(format!("    mov eax, {}", t.value));
-                    } else if t.ttype == "VARREF" || t.ttype == "IDENTIFIER" {
+                    } else if t.ttype == "VARREF" {
                         let varname = t.value.clone();
                         if !self.variables.contains_key(&varname) {
                             self.variables
@@ -1116,7 +1138,7 @@ impl Compiler {
             if right.ttype == "NUMBER" {
                 self.assembly
                     .push(format!("    mov ebx, {}", right.value));
-            } else if right.ttype == "VARREF" || right.ttype == "IDENTIFIER" {
+            } else if right.ttype == "VARREF" {
                 let varname = right.value.clone();
                 if !self.variables.contains_key(&varname) {
                     self.variables
@@ -1388,5 +1410,26 @@ fn split_field_access(value: &str) -> (String, String) {
     let var = parts.next().unwrap_or("").to_string();
     let field = parts.next().unwrap_or("").to_string();
     (var, field)
+}
+
+// Reconstruct an `array[index]` print argument from its "name[inner]" token
+// value. A purely numeric index becomes a literal; anything else is treated as
+// a variable index (variable names cannot start with a digit, so this is safe).
+fn parse_arrayindex_token(value: &str) -> (String, Expr) {
+    let open = value.find('[').unwrap_or(value.len());
+    let close = value.rfind(']').unwrap_or(value.len());
+    let array = value[..open.min(close)].to_string();
+    let inner = if open < close {
+        &value[open + 1..close]
+    } else {
+        ""
+    };
+    let index_expr = match inner.parse::<i64>() {
+        Ok(n) => Expr::Number { value: n },
+        Err(_) => Expr::Varref {
+            name: inner.to_string(),
+        },
+    };
+    (array, index_expr)
 }
 

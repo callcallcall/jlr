@@ -25,6 +25,7 @@ pub struct TemplateDef {
 pub struct Compiler {
     pub tokens: Vec<crate::token::JLToken>,
     pub pos: usize,
+    pub errors: Vec<crate::error::CompileError>,
     pub variables: HashMap<String, String>,
     pub string_counter: i64,
     pub assembly: Vec<String>,
@@ -56,6 +57,7 @@ impl Compiler {
         Compiler {
             tokens: Vec::new(),
             pos: 0,
+            errors: Vec::new(),
             variables: HashMap::new(),
             string_counter: 0,
             assembly: Vec::new(),
@@ -137,5 +139,65 @@ impl Compiler {
             .iter()
             .find(|(n, _)| n == name)
             .map(|(_, d)| d)
+    }
+
+    /// Record a non-fatal parse error so parsing can continue and report
+    /// every problem in one pass. Falls back to `line` when the error does
+    /// not already carry a line number.
+    pub fn record_error(&mut self, err: crate::error::CompileError, line: usize) {
+        self.errors.push(err.or_line(line));
+    }
+
+    /// Keywords that can legally begin a statement or close a block. The
+    /// error-recovery synchronizer skips tokens until it reaches one of
+    /// these, so the next statement is parsed from a known-good boundary.
+    const SYNC_KEYWORDS: &'static [&'static str] = &[
+        // statement starters
+        "print",
+        "input",
+        "sleep",
+        "loop",
+        "exec",
+        "if",
+        "while",
+        "do",
+        "switch",
+        "break",
+        "abort",
+        "newline",
+        "beep",
+        "return",
+        "swap",
+        "call",
+        "calltemplate",
+        "repeat",
+        // block / construct terminators
+        "end",
+        "endloop",
+        "endif",
+        "endwhile",
+        "endswitch",
+        "endfunction",
+        "until",
+        "else",
+        "case",
+        "default",
+        // top-level constructs
+        "function",
+        "template",
+        "structure",
+        "start",
+    ];
+
+    /// Skip tokens until a statement boundary is reached (or EOF). Always
+    /// guarantees forward progress when called after an error, because the
+    /// caller only invokes this when the parser is stuck or misaligned.
+    pub fn synchronize(&mut self) {
+        while let Some(t) = self.peek(0) {
+            if t.ttype == "KEYWORD" && Self::SYNC_KEYWORDS.contains(&t.value.as_str()) {
+                return;
+            }
+            self.consume();
+        }
     }
 }

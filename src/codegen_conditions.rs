@@ -76,7 +76,7 @@ impl Compiler {
             CondLeft::Token(t) => {
                 if t.ttype == "NUMBER" {
                     self.assembly.push(format!("    mov eax, {}", t.value));
-                } else if t.ttype == "VARREF" || t.ttype == "IDENTIFIER" {
+                } else if t.ttype == "VARREF" {
                     let varname = t.value.clone();
                     if !self.variables.contains_key(&varname) {
                         self.variables
@@ -103,7 +103,7 @@ impl Compiler {
 
         if right.ttype == "NUMBER" {
             self.assembly.push(format!("    mov ebx, {}", right.value));
-        } else if right.ttype == "VARREF" || right.ttype == "IDENTIFIER" {
+        } else if right.ttype == "VARREF" {
             let varname = right.value.clone();
             if !self.variables.contains_key(&varname) {
                 self.variables
@@ -218,7 +218,7 @@ impl Compiler {
             CondLeft::Token(t) => {
                 if t.ttype == "NUMBER" {
                     self.assembly.push(format!("    mov eax, {}", t.value));
-                } else if t.ttype == "VARREF" || t.ttype == "IDENTIFIER" {
+                } else if t.ttype == "VARREF" {
                     let varname = t.value.clone();
                     if !self.variables.contains_key(&varname) {
                         self.variables
@@ -251,7 +251,7 @@ impl Compiler {
 
         if right.ttype == "NUMBER" {
             self.assembly.push(format!("    mov ebx, {}", right.value));
-        } else if right.ttype == "VARREF" || right.ttype == "IDENTIFIER" {
+        } else if right.ttype == "VARREF" {
             let varname = right.value.clone();
             if !self.variables.contains_key(&varname) {
                 self.variables
@@ -296,11 +296,11 @@ impl Compiler {
         if op.value == "equal" {
             let left_is_string = match left {
                 CondLeft::Length { .. } => false,
-                CondLeft::Token(t) => (t.ttype == "VARREF" || t.ttype == "IDENTIFIER")
+                CondLeft::Token(t) => (t.ttype == "VARREF")
                     && self.string_variables.contains(&t.value),
             };
             let right_is_string = right.ttype == "STRING"
-                || (right.ttype == "VARREF" || right.ttype == "IDENTIFIER")
+                || (right.ttype == "VARREF")
                     && self.string_variables.contains(&right.value);
 
             if left_is_string || right_is_string {
