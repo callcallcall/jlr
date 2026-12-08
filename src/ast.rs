@@ -16,6 +16,7 @@ pub struct Condition {
     pub left: CondLeft,
     pub op: JLToken,
     pub right: JLToken,
+    pub right_expr: Option<Expr>,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +65,21 @@ impl Expr {
 }
 
 #[derive(Debug, Clone)]
+pub enum PrintArg {
+    Token(JLToken),
+    Expr(Expr),
+}
+
+impl PrintArg {
+    pub fn token_value(&self) -> Option<&str> {
+        match self {
+            PrintArg::Token(t) => Some(t.value.as_str()),
+            PrintArg::Expr(_) => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub enum Stmt {
     Comment { line: usize },
     Break { line: usize },
@@ -100,7 +116,7 @@ pub enum Stmt {
         cdecl: bool,
         line: usize,
     },
-    Print { args: Vec<JLToken>, line: usize },
+    Print { args: Vec<PrintArg>, line: usize },
     Input { var: String, input_type: String, line: usize },
     Sleep { ms: Expr, line: usize },
     Loop { count: Count, body: Vec<Stmt>, line: usize },

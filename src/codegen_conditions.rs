@@ -289,6 +289,11 @@ impl Compiler {
                 string_label
             };
             self.assembly.push(format!("    mov ebx, {}", string_label));
+        } else if let Some(right_expr) = &condition.right_expr {
+            self.assembly.push("    push eax".to_string());
+            let reg = self.compile_expression(right_expr)?;
+            self.assembly.push(format!("    mov ebx, {}", reg));
+            self.assembly.push("    pop eax".to_string());
         } else {
             compile_err!("Invalid right operand in condition");
         }
@@ -302,6 +307,13 @@ impl Compiler {
             let right_is_string = right.ttype == "STRING"
                 || (right.ttype == "VARREF")
                     && self.string_variables.contains(&right.value);
+
+            if condition.right_expr.is_some() && (left_is_string || right_is_string) {
+                compile_err!(
+                    "Cannot compare a string with an arithmetic expression at line {}",
+                    op.line
+                );
+            }
 
             if left_is_string || right_is_string {
                 self.assembly.push("    push ebx".to_string());

@@ -28,8 +28,9 @@ impl Compiler {
             }
         }
 
-        match stmt {
-            Stmt::Print { args, .. } => self.compile_print(&args),
+        let err_line = stmt_line(&stmt);
+        let result = match stmt {
+            Stmt::Print { args, .. } => self.compile_print_stmt(&args),
             Stmt::Input { var, input_type, .. } => self.compile_input(&var, &input_type),
             Stmt::Assign { var, expr, .. } => self.compile_assignment(&var, &expr),
             Stmt::ArrayAssign { array, index, value, .. } => {
@@ -94,7 +95,32 @@ impl Compiler {
             }
             Stmt::FunctionDef { .. } => Ok(()),
             Stmt::TemplateDef { .. } => Ok(()),
+        };
+        result.map_err(|e| e.or_line(err_line))
+    }
+
+    pub fn compile_print_stmt(
+        &mut self,
+        args: &[crate::ast::PrintArg],
+    ) -> Result<(), CompileError> {
+        let mut resolved: Vec<crate::token::JLToken> = Vec::with_capacity(args.len());
+        for arg in args {
+            match arg {
+                crate::ast::PrintArg::Token(t) => resolved.push(t.clone()),
+                crate::ast::PrintArg::Expr(e) => {
+                    let reg = self.compile_expression(e)?;
+                    let tmp = format!("print_tmp_{}", self.label_counter);
+                    self.label_counter += 1;
+                    self.variables
+                        .insert(tmp.clone(), format!("var_{}", tmp));
+                    self.bss_section.push(format!("var_{} resd 1", tmp));
+                    self.assembly
+                        .push(format!("    mov dword [var_{}], {}", tmp, reg));
+                    resolved.push(crate::token::JLToken::new("VARREF", tmp, 0));
+                }
+            }
         }
+        self.compile_print(&resolved)
     }
 
     pub fn compile_print(&mut self, args: &[crate::token::JLToken]) -> Result<(), CompileError> {

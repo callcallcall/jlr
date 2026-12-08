@@ -101,7 +101,7 @@ impl Compiler {
 
             for stmt in func_def.body.iter() {
                 if let Err(e) = self.compile_statement(stmt.clone()) {
-                    eprintln!("Exception: {}", e.message);
+                    eprintln!("Exception in function '{}': {}", func_name, e);
                     std::process::exit(1);
                 }
             }

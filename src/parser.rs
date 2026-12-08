@@ -157,8 +157,12 @@ impl Compiler {
                     stmt.set_line(start_line);
                     return Ok(Some(stmt));
                 }
-                self.consume();
-                return Ok(None);
+                compile_err!(
+                    "'{}' is not a statement — assign to it ('{} = ...'), call it ('{}(...)'), or prefix reads with '$'",
+                    token.value,
+                    token.value,
+                    token.value
+                );
             }
         }
 
@@ -278,14 +282,19 @@ impl Compiler {
                     self.consume();
                     return Ok(None);
                 }
-                _ => {
-                    self.consume();
-                    return Ok(None);
-                }
+                _ => compile_err!(
+                    "Unexpected '{}': it cannot start or end a statement here",
+                    token.value
+                ),
             }
-        } else {
+        } else if token.ttype == "COLON" {
             self.consume();
             return Ok(None);
+        } else {
+            compile_err!(
+                "Unexpected '{}' at the start of a statement",
+                token.value
+            );
         }
     }
 
@@ -527,7 +536,7 @@ impl Compiler {
         let print_line = self.peek(0).map(|t| t.line).unwrap_or(0);
         self.expect("KEYWORD")?;
 
-        let mut args: Vec<JLToken> = Vec::new();
+        let mut args: Vec<PrintArg> = Vec::new();
         while let Some(t) = self.peek(0) {
             // Print arguments live on the same line as the `print` keyword.
             // Stopping at a line boundary keeps a following `$var++` / `$var--`
@@ -535,19 +544,28 @@ impl Compiler {
             if t.line != print_line {
                 break;
             }
+            if self.print_arg_is_expression(print_line) {
+                match self.parse_expression()? {
+                    Some(e) => {
+                        args.push(PrintArg::Expr(e));
+                        continue;
+                    }
+                    None => compile_err!("Expected a print argument"),
+                }
+            }
             if t.ttype == "STRING" || t.ttype == "NUMBER" {
-                args.push(self.consume().unwrap());
+                args.push(PrintArg::Token(self.consume().unwrap()));
             } else if t.ttype == "VARREF"
                 && self.peek(1).map(|t| t.ttype.as_str()) == Some("DOT")
             {
                 let var_token = self.consume().unwrap();
                 self.consume(); // DOT
                 let field_token = self.expect("IDENTIFIER")?;
-                args.push(JLToken::new(
+                args.push(PrintArg::Token(JLToken::new(
                     "FIELDACCESS",
                     format!("{}.{}", var_token.value, field_token.value),
                     var_token.line,
-                ));
+                )));
             } else if t.ttype == "VARREF"
                 && self.peek(1).map(|t| t.ttype.as_str()) == Some("LBRACKET")
             {
@@ -566,13 +584,13 @@ impl Compiler {
                         "Array index in a print argument must be a number or a variable"
                     ),
                 };
-                args.push(JLToken::new(
+                args.push(PrintArg::Token(JLToken::new(
                     "ARRAYINDEX",
                     format!("{}[{}]", var_token.value, index_repr),
                     var_token.line,
-                ));
+                )));
             } else if t.ttype == "VARREF" {
-                args.push(self.consume().unwrap());
+                args.push(PrintArg::Token(self.consume().unwrap()));
             } else {
                 break;
             }
@@ -582,6 +600,21 @@ impl Compiler {
             args,
             line: 0,
         })
+    }
+
+    fn print_arg_is_expression(&self, print_line: usize) -> bool {
+        const ARITH: [&str; 6] = ["add", "minus", "times", "divide", "mod", "power"];
+        match (self.peek(0), self.peek(1)) {
+            (Some(head), Some(next)) => {
+                let head_ok = head.ttype == "NUMBER" || head.ttype == "VARREF";
+                head.line == print_line
+                    && next.line == print_line
+                    && head_ok
+                    && next.ttype == "KEYWORD"
+                    && ARITH.contains(&next.value.as_str())
+            }
+            _ => false,
+        }
     }
 
     pub fn parse_input(&mut self) -> Result<Stmt, CompileError> {
@@ -1261,6 +1294,7 @@ impl Compiler {
                 left: CondLeft::Length { var: left_var },
                 op: op_token,
                 right: right_token,
+                right_expr: None,
             });
         }
 
@@ -1275,6 +1309,30 @@ impl Compiler {
             && (next_token.value == "equal" || next_token.value == "greater" || next_token.value == "less")
         {
             let op_token = self.consume().unwrap();
+
+            if self.right_is_expression() {
+                let right_expr = self
+                    .parse_expression()?
+                    .ok_or_else(|| {
+                        CompileError::new(format!(
+                            "Expected a right operand after '{}'",
+                            op_token.value
+                        ))
+                        .with_line(op_token.line)
+                    })?;
+                let right_token = JLToken::new(
+                    "EXPR",
+                    right_expr.etype().to_string(),
+                    op_token.line,
+                );
+                return Ok(Condition {
+                    left: CondLeft::Token(left_token),
+                    op: op_token,
+                    right: right_token,
+                    right_expr: Some(right_expr),
+                });
+            }
+
             let right_token = self.consume().unwrap();
             if !(right_token.ttype == "NUMBER"
                 || right_token.ttype == "VARREF"
@@ -1288,6 +1346,7 @@ impl Compiler {
                 left: CondLeft::Token(left_token),
                 op: op_token,
                 right: right_token,
+                right_expr: None,
             });
         } else if next_token.ttype == "ASSIGN" {
             self.consume();
@@ -1302,6 +1361,7 @@ impl Compiler {
                 left: CondLeft::Token(left_token),
                 op: op_token,
                 right: right_token,
+                right_expr: None,
             });
         } else {
             if left_token.ttype == "VARREF"
@@ -1314,10 +1374,28 @@ impl Compiler {
                     left: CondLeft::Token(left_token),
                     op: op_token,
                     right: right_token,
+                    right_expr: None,
                 });
             } else {
                 compile_err!("Invalid condition format");
             }
+        }
+    }
+
+    fn right_is_expression(&self) -> bool {
+        const ARITH: [&str; 6] = ["add", "minus", "times", "divide", "mod", "power"];
+        match (self.peek(0), self.peek(1)) {
+            (Some(head), Some(next)) => {
+                let head_ok = head.ttype == "NUMBER"
+                    || head.ttype == "VARREF"
+                    || (head.ttype == "KEYWORD"
+                        && (head.value == "true" || head.value == "false"))
+                    || head.ttype == "LPAREN";
+                head_ok
+                    && next.ttype == "KEYWORD"
+                    && ARITH.contains(&next.value.as_str())
+            }
+            _ => false,
         }
     }
 

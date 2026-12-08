@@ -89,8 +89,12 @@ impl Compiler {
         let _ = param_name;
         if stmt.stype() == "print" {
             if let Stmt::Print { args, .. } = stmt {
-                if !args.is_empty() {
-                    if args[0].value.contains("%s") {
+                if let Some(first) = args.first() {
+                    if first
+                        .token_value()
+                        .map(|v| v.contains("%s"))
+                        .unwrap_or(false)
+                    {
                         return true;
                     }
                 }
